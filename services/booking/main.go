@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 )
 
@@ -63,6 +67,15 @@ func writeJSON(log *slog.Logger, w http.ResponseWriter, status int, data any) {
 }
 
 func main() {
+	if err := run(); err != nil {
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	rootCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
 	port := os.Getenv("PORT")
@@ -79,12 +92,44 @@ func main() {
 		})
 	})
 
-	handler := logRequests(logger, mux)
-
-	logger.Info("server starting", "port", port, "version", version)
-
-	if err := http.ListenAndServe(":"+port, handler); err != nil {
-		logger.Error("server failed", "error", err)
-		os.Exit(1)
+	srv := &http.Server{
+		Addr:              ":" + port,
+		Handler:           logRequests(logger, mux),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
+
+	serverErr := make(chan error, 1)
+	go func() {
+		logger.Info("server starting", "port", port, "version", version)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serverErr <- err
+		}
+		close(serverErr)
+	}()
+
+	select {
+	case err := <-serverErr:
+		if err != nil {
+			logger.Error("server failed", "error", err)
+			return err
+		}
+	case <-rootCtx.Done():
+		stop()
+		logger.Info("shutting down")
+
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			logger.Error("graceful shutdown failed", "error", err)
+			return err
+		}
+
+		logger.Info("stopped")
+	}
+
+	return nil
 }
