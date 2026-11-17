@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -83,11 +85,25 @@ func run() error {
 		port = "8080"
 	}
 
+	var ready atomic.Bool
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(logger, w, http.StatusOK, map[string]string{
 			"status":  "ok",
+			"version": version,
+		})
+	})
+
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if !ready.Load() {
+			writeJSON(logger, w, http.StatusServiceUnavailable, map[string]string{
+				"status": "not ready",
+			})
+			return
+		}
+		writeJSON(logger, w, http.StatusOK, map[string]string{
+			"status":  "ready",
 			"version": version,
 		})
 	})
@@ -101,10 +117,18 @@ func run() error {
 		IdleTimeout:       60 * time.Second,
 	}
 
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		logger.Error("failed to listen", "addr", srv.Addr, "error", err)
+		return err
+	}
+
+	ready.Store(true)
+	logger.Info("server ready", "addr", ln.Addr().String(), "version", version)
+
 	serverErr := make(chan error, 1)
 	go func() {
-		logger.Info("server starting", "port", port, "version", version)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
 		}
 		close(serverErr)
@@ -118,6 +142,8 @@ func run() error {
 		}
 	case <-rootCtx.Done():
 		stop()
+
+		ready.Store(false)
 		logger.Info("shutting down")
 
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
