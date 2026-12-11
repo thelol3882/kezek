@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.svg">
+  <img src="docs/images/banner-light.svg" width="100%" alt="kezek (кезек, keh-ZEK): Kazakh for queue, or your turn in it">
+</picture>
+
 # kezek
 
 Flash-sale ticketing on Kubernetes. *Kezek* means "queue" in Kazakh.
